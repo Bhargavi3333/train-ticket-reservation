@@ -1,274 +1,83 @@
-name: Build and Deploy train-ticket-reservation
+
+name: SonarQube CI Integration
 
 on:
   push:
     branches:
       - master
+
+  pull_request:
+    branches:
+      - master
+
   workflow_dispatch:
 
-jobs:
+permissions:
+  contents: read
 
-  # BUILD STAGE
-  build:
-    name: Build Maven Project
+jobs:
+  sonarqube-analysis:
+
+    name: Java Build and SonarQube Analysis
+
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
 
-      - name: Set up Java
+      # Checkout GitHub repository
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Install Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
 
-      - name: Build and Test with Maven
+      # Build Java application
+      - name: Maven Build
         run: mvn clean verify
 
-      - name: Verify WAR file
-        run: |
-          ls -lh target/*.war
-
-      - name: Upload WAR artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: war-file
-          path: target/*.war
-          if-no-files-found: error
-          retention-days: 5
-
-  # DEV DEPLOYMENT STAGE
-  deploy-dev:
-    name: Deploy to DEV
-    needs: build
-    runs-on: ubuntu-latest
-
-    # Connect GitHub DEV environment
-    environment:
-      name: DEV
-
-    steps:
-      - name: Download WAR artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: war-file
-          path: ./deploy
-
-      - name: Check Tomcat Secrets
+      # Check SonarQube configuration
+      - name: Validate SonarQube Secrets
         env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_DEV }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_DEV }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_DEV }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
-          if [ -z "$TOMCAT_URL" ]; then
-            echo "ERROR: TOMCAT_URL_DEV is missing"
+          test -n "$SONAR_HOST_URL" || {
+            echo "SONAR_HOST_URL is missing"
             exit 1
-          fi
+          }
 
-          if [ -z "$TOMCAT_USER" ]; then
-            echo "ERROR: TOMCAT_USER_DEV is missing"
+          test -n "$SONAR_TOKEN" || {
+            echo "SONAR_TOKEN is missing"
             exit 1
-          fi
+          }
 
-          if [ -z "$TOMCAT_PASS" ]; then
-            echo "ERROR: TOMCAT_PASS_DEV is missing"
-            exit 1
-          fi
+          case "$SONAR_HOST_URL" in
+            http://*|https://*) ;;
+            *)
+              echo "Invalid SonarQube URL"
+              exit 1
+              ;;
+          esac
 
-          echo "All DEV Tomcat secrets are configured"
-
-      - name: Deploy WAR to DEV Tomcat
+      # SonarQube code analysis
+      - name: SonarQube Analysis
         env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_DEV }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_DEV }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_DEV }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         run: |
-          set -e
+          mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.projectKey=TrainBook \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN" \
+            -Dsonar.qualitygate.wait=true
 
-          WAR_FILE=$(find ./deploy -maxdepth 1 -name "*.war" -print -quit)
-
-          if [ -z "$WAR_FILE" ]; then
-            echo "ERROR: WAR file not found"
-            exit 1
-          fi
-
-          URL="${TOMCAT_URL%/}"
-
-          echo "Deploying $WAR_FILE to DEV"
-
-          curl --fail --show-error \
-            --user "$TOMCAT_USER:$TOMCAT_PASS" \
-            --upload-file "$WAR_FILE" \
-            "$URL/deploy?path=/train-ticket-reservation&update=true"
-
-          echo "DEV deployment completed successfully"
-          
-  # TEST DEPLOYMENT STAGE
-  deploy-test:
-    name: Deploy to TEST
-    needs: build
-    runs-on: ubuntu-latest
-
-    environment:
-      name: TEST
-
-    steps:
-      - name: Download WAR artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: war-file
-          path: ./deploy
-
-      - name: Check TEST Secrets
-        env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_TEST }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_TEST }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_TEST }}
-        run: |
-          set -e
-
-          [ -n "$TOMCAT_URL" ] || { echo "TEST URL missing"; exit 1; }
-          [ -n "$TOMCAT_USER" ] || { echo "TEST USER missing"; exit 1; }
-          [ -n "$TOMCAT_PASS" ] || { echo "TEST PASSWORD missing"; exit 1; }
-
-          echo "All TEST secrets loaded successfully"
-
-      - name: Deploy WAR to TEST Tomcat
-        env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_TEST }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_TEST }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_TEST }}
-        run: |
-          set -e
-
-          WAR_FILE=$(find ./deploy -maxdepth 1 -name "*.war" -print -quit)
-
-          if [ -z "$WAR_FILE" ]; then
-            echo "ERROR: WAR file not found"
-            exit 1
-          fi
-
-          URL="${TOMCAT_URL%/}"
-
-          echo "Deploying $WAR_FILE to TEST"
-
-          curl --fail --show-error \
-            -u "$TOMCAT_USER:$TOMCAT_PASS" \
-            -T "$WAR_FILE" \
-            "$URL/deploy?path=/train-ticket-reservation&update=true"
-
-          echo "TEST deployment successful"
-
-  # PRE_PROD DEPLOYMENT STAGE
-  deploy-pre_prod:
-    name: Deploy to PRE_PROD
-    needs: build
-    runs-on: ubuntu-latest
-
-    environment:
-      name: PRE_PROD
-
-    steps:
-      - name: Download WAR artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: war-file
-          path: ./deploy
-
-      - name: Check PRE_PROD Secrets
-        env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_PRE_PROD }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_PRE_PROD }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_PRE_PROD }}
-        run: |
-          set -e
-
-          [ -n "$TOMCAT_URL" ] || { echo "PRE_PROD URL missing"; exit 1; }
-          [ -n "$TOMCAT_USER" ] || { echo "PRE_PROD USER missing"; exit 1; }
-          [ -n "$TOMCAT_PASS" ] || { echo "PRE_PROD PASSWORD missing"; exit 1; }
-
-          echo "All PREPROD secrets loaded successfully"
-
-      - name: Deploy WAR to PRE_PROD Tomcat
-        env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_PRE_PROD }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_PRE_PROD }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_PRE_PROD }}
-        run: |
-          set -e
-
-          WAR_FILE=$(find ./deploy -maxdepth 1 -name "*.war" -print -quit)
-
-          if [ -z "$WAR_FILE" ]; then
-            echo "ERROR: WAR file not found"
-            exit 1
-          fi
-
-          URL="${TOMCAT_URL%/}"
-
-          echo "Deploying $WAR_FILE to PRE_PROD"
-
-          curl --fail --show-error \
-            -u "$TOMCAT_USER:$TOMCAT_PASS" \
-            -T "$WAR_FILE" \
-            "$URL/deploy?path=/train-ticket-reservation&update=true"
-
-          echo "PRE_PROD deployment successful"
-
-  # PROD DEPLOYMENT STAGE
-  deploy-prod:
-    name: Deploy to PROD
-    needs: build
-    runs-on: ubuntu-latest
-
-    environment:
-      name: PROD
-
-    steps:
-      - name: Download WAR artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: war-file
-          path: ./deploy
-
-      - name: Check PROD Secrets
-        env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_PROD }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_PROD }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_PROD }}
-        run: |
-          set -e
-
-          [ -n "$TOMCAT_URL" ] || { echo "PROD URL missing"; exit 1; }
-          [ -n "$TOMCAT_USER" ] || { echo "PROD USER missing"; exit 1; }
-          [ -n "$TOMCAT_PASS" ] || { echo "PROD PASSWORD missing"; exit 1; }
-
-          echo "All PROD secrets loaded successfully"
-
-      - name: Deploy WAR to PROD Tomcat
-        env:
-          TOMCAT_URL: ${{ secrets.TOMCAT_URL_PROD }}
-          TOMCAT_USER: ${{ secrets.TOMCAT_USER_PROD }}
-          TOMCAT_PASS: ${{ secrets.TOMCAT_PASS_PROD }}
-        run: |
-          set -e
-
-          WAR_FILE=$(find ./deploy -maxdepth 1 -name "*.war" -print -quit)
-
-          if [ -z "$WAR_FILE" ]; then
-            echo "ERROR: WAR file not found"
-            exit 1
-          fi
-
-          URL="${TOMCAT_URL%/}"
-
-          echo "Deploying $WAR_FILE to PROD"
-
-          curl --fail --show-error \
-            -u "$TOMCAT_USER:$TOMCAT_PASS" \
-            -T "$WAR_FILE" \
-            "$URL/deploy?path=/train-ticket-reservation&update=true"
-
-          echo "PROD deployment successful"
+      # Verify WAR file
+      - name: Check WAR File
+        run: ls -lh target/*.war
