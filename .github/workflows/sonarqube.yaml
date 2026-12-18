@@ -46,14 +46,12 @@ jobs:
       # Step 4: Run SonarQube analysis
       - name: SonarQube Code Quality Analysis
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        run: |
-          mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
-            -Dsonar.projectKey=java-cicd-project \
-            -Dsonar.host.url="$SONAR_HOST_URL" \
-            -Dsonar.token="$SONAR_TOKEN" \
-            -Dsonar.qualitygate.wait=true
+          - name: Sonarqube Scan
+         run: |
+           mvn clean verify sonar:sonar \
+             -Dsonar.projectkey=vcube154-train-book \
+             -Dsonar.host.url="${{secrets.SONAR_HOST_URL}}" \
+             -Dsonar.login="${{secrets.SONAR_TOKEN}}"
 
       # Step 5: Display generated WAR file
       - name: Check WAR File
